@@ -33,7 +33,7 @@ type DuplicateError struct {
 }
 
 func (e *DuplicateError) Error() string {
-	return fmt.Sprintf("A %s named already exists: %s", e.Model, e.Name)
+	return fmt.Sprintf("A %s named %s already exists", e.Model, e.Name)
 }
 
 // IsDuplicate reports whether err is a DuplicateError.

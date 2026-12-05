@@ -86,7 +86,10 @@ func (s *Service) UpdateRole(ctx context.Context, role Role) (Role, error) {
 // ResolveRole resolves a role by ID or name, returning a [*NotFoundError] when
 // no role matches.
 func (s *Service) ResolveRole(ctx context.Context, reference any) (Role, error) {
-	identifier := Any(reference)
+	identifier, err := Any(reference)
+	if err != nil {
+		return Role{}, err
+	}
 
 	if identifier.HasID {
 		role, err := s.store.FindRole(ctx, identifier.ID)
@@ -125,7 +128,10 @@ func (s *Service) ResolveRole(ctx context.Context, reference any) (Role, error) 
 
 // FindRole resolves a role without an error when it does not exist.
 func (s *Service) FindRole(ctx context.Context, reference any) (*Role, error) {
-	identifier := Any(reference)
+	identifier, err := Any(reference)
+	if err != nil {
+		return nil, err
+	}
 
 	if identifier.HasID {
 		return s.store.FindRole(ctx, identifier.ID)
@@ -141,6 +147,12 @@ func (s *Service) FindRole(ctx context.Context, reference any) (*Role, error) {
 	}
 
 	return s.store.FindRoleByName(ctx, identifier.Name)
+}
+
+// FindRoleByName resolves a role by its unique name, without the numeric-ID
+// fallback used by [Service.FindRole].
+func (s *Service) FindRoleByName(ctx context.Context, name string) (*Role, error) {
+	return s.store.FindRoleByName(ctx, name)
 }
 
 // Roles returns every role ordered by name.
@@ -409,7 +421,10 @@ func (s *Service) UpdatePermission(ctx context.Context, permission Permission) (
 // ResolvePermission resolves a permission by ID or name, returning a
 // [*NotFoundError] when no permission matches.
 func (s *Service) ResolvePermission(ctx context.Context, reference any) (Permission, error) {
-	identifier := Any(reference)
+	identifier, err := Any(reference)
+	if err != nil {
+		return Permission{}, err
+	}
 
 	if identifier.HasID {
 		permission, err := s.store.FindPermission(ctx, identifier.ID)
@@ -449,7 +464,10 @@ func (s *Service) ResolvePermission(ctx context.Context, reference any) (Permiss
 // FindPermission resolves a permission without an error when it does not
 // exist.
 func (s *Service) FindPermission(ctx context.Context, reference any) (*Permission, error) {
-	identifier := Any(reference)
+	identifier, err := Any(reference)
+	if err != nil {
+		return nil, err
+	}
 
 	if identifier.HasID {
 		return s.store.FindPermission(ctx, identifier.ID)
@@ -465,6 +483,12 @@ func (s *Service) FindPermission(ctx context.Context, reference any) (*Permissio
 	}
 
 	return s.store.FindPermissionByName(ctx, identifier.Name)
+}
+
+// FindPermissionByName resolves a permission by its unique name, without the
+// numeric-ID fallback used by [Service.FindPermission].
+func (s *Service) FindPermissionByName(ctx context.Context, name string) (*Permission, error) {
+	return s.store.FindPermissionByName(ctx, name)
 }
 
 // Permissions returns every permission ordered by name.
@@ -708,17 +732,49 @@ func (s *Service) HasPermission(ctx context.Context, subjectID int64, ability st
 		return false, err
 	}
 
-	for _, name := range names {
-		if name == ability {
+	return permissionHeld(ability, names, s.config.WildcardEnabled), nil
+}
+
+// HasAnyPermission reports whether the subject holds at least one of the given
+// permissions. Permission names are loaded once. An empty list is false.
+func (s *Service) HasAnyPermission(ctx context.Context, subjectID int64, abilities ...string) (bool, error) {
+	if len(abilities) == 0 {
+		return false, nil
+	}
+
+	names, err := s.PermissionNames(ctx, subjectID)
+	if err != nil {
+		return false, err
+	}
+
+	for _, ability := range abilities {
+		if permissionHeld(ability, names, s.config.WildcardEnabled) {
 			return true, nil
 		}
 	}
 
-	if !s.config.WildcardEnabled {
+	return false, nil
+}
+
+// HasAllPermissions reports whether the subject holds every one of the given
+// permissions. Permission names are loaded once. An empty list is false.
+func (s *Service) HasAllPermissions(ctx context.Context, subjectID int64, abilities ...string) (bool, error) {
+	if len(abilities) == 0 {
 		return false, nil
 	}
 
-	return MatchesWildcard(ability, names), nil
+	names, err := s.PermissionNames(ctx, subjectID)
+	if err != nil {
+		return false, err
+	}
+
+	for _, ability := range abilities {
+		if !permissionHeld(ability, names, s.config.WildcardEnabled) {
+			return false, nil
+		}
+	}
+
+	return true, nil
 }
 
 // IsSuperAdmin reports whether the subject holds the literal "*" permission
@@ -811,19 +867,17 @@ func (s *Service) AuthorizeAny(ctx context.Context, subjectID int64, abilities .
 	return forbidden("User does not have permission: " + strings.Join(abilities, ", "))
 }
 
-// Check runs a middleware access check. Permission checks require every
-// listed permission; role and role-or-permission checks require any one.
+// Check runs a middleware access check. Every middleware kind requires any one
+// of the listed values, matching the PHP package.
 func (s *Service) Check(ctx context.Context, kind MiddlewareKind, subjectID int64, items []string) error {
 	switch kind {
 	case MiddlewareRole:
-		for _, item := range items {
-			ok, err := s.HasRole(ctx, subjectID, item)
-			if err != nil {
-				return err
-			}
-			if ok {
-				return nil
-			}
+		ok, err := s.HasAnyRole(ctx, subjectID, items)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
 		}
 
 		return forbidden("User does not have role: " + strings.Join(items, ", "))
@@ -832,33 +886,29 @@ func (s *Service) Check(ctx context.Context, kind MiddlewareKind, subjectID int6
 		if len(items) == 0 {
 			return forbidden("User does not have permission: ")
 		}
-		for _, item := range items {
-			ok, err := s.HasPermission(ctx, subjectID, item)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return forbidden("User does not have permission: " + strings.Join(items, ", "))
-			}
+		ok, err := s.HasAnyPermission(ctx, subjectID, items...)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
 		}
 
-		return nil
+		return forbidden("User does not have permission: " + strings.Join(items, ", "))
 	case MiddlewareRoleOrPermission:
-		for _, item := range items {
-			ok, err := s.HasRole(ctx, subjectID, item)
-			if err != nil {
-				return err
-			}
-			if ok {
-				return nil
-			}
-			ok, err = s.HasPermission(ctx, subjectID, item)
-			if err != nil {
-				return err
-			}
-			if ok {
-				return nil
-			}
+		ok, err := s.HasAnyRole(ctx, subjectID, items)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+		ok, err = s.HasAnyPermission(ctx, subjectID, items...)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
 		}
 
 		return forbidden("User does not have role or permission: " + strings.Join(items, ", "))
@@ -867,21 +917,43 @@ func (s *Service) Check(ctx context.Context, kind MiddlewareKind, subjectID int6
 	}
 }
 
+func permissionHeld(ability string, names []string, wildcardEnabled bool) bool {
+	for _, name := range names {
+		if name == ability {
+			return true
+		}
+	}
+
+	return wildcardEnabled && MatchesWildcard(ability, names)
+}
+
 func (s *Service) roleIDs(ctx context.Context, references []any) ([]int64, error) {
 	references = flattenReferences(references)
 	ids := make([]int64, 0, len(references))
 	for _, reference := range references {
-		identifier := Any(reference)
+		identifier, err := Any(reference)
+		if err != nil {
+			return nil, err
+		}
 		if identifier.HasID {
-			ids = append(ids, identifier.ID)
+			role, err := s.store.FindRole(ctx, identifier.ID)
+			if err != nil {
+				return nil, err
+			}
+			if role == nil {
+				return nil, &NotFoundError{Model: "role", Identifier: formatID(identifier.ID)}
+			}
+			ids = append(ids, role.ID)
 			continue
 		}
 		if looksLikeID(identifier.Name) {
 			if id, err := strconv.ParseInt(identifier.Name, 10, 64); err == nil {
-				if role, err := s.store.FindRole(ctx, id); err != nil {
+				role, err := s.store.FindRole(ctx, id)
+				if err != nil {
 					return nil, err
-				} else if role != nil {
-					ids = append(ids, id)
+				}
+				if role != nil {
+					ids = append(ids, role.ID)
 					continue
 				}
 			}
@@ -900,17 +972,29 @@ func (s *Service) permissionIDs(ctx context.Context, references []any) ([]int64,
 	references = flattenReferences(references)
 	ids := make([]int64, 0, len(references))
 	for _, reference := range references {
-		identifier := Any(reference)
+		identifier, err := Any(reference)
+		if err != nil {
+			return nil, err
+		}
 		if identifier.HasID {
-			ids = append(ids, identifier.ID)
+			permission, err := s.store.FindPermission(ctx, identifier.ID)
+			if err != nil {
+				return nil, err
+			}
+			if permission == nil {
+				return nil, &NotFoundError{Model: "permission", Identifier: formatID(identifier.ID)}
+			}
+			ids = append(ids, permission.ID)
 			continue
 		}
 		if looksLikeID(identifier.Name) {
 			if id, err := strconv.ParseInt(identifier.Name, 10, 64); err == nil {
-				if permission, err := s.store.FindPermission(ctx, id); err != nil {
+				permission, err := s.store.FindPermission(ctx, id)
+				if err != nil {
 					return nil, err
-				} else if permission != nil {
-					ids = append(ids, id)
+				}
+				if permission != nil {
+					ids = append(ids, permission.ID)
 					continue
 				}
 			}

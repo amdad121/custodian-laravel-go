@@ -67,6 +67,11 @@ func TestPackageBoots(t *testing.T) {
 	if len(permissions) != 1 || permissions[0].Name != "posts.*" {
 		t.Fatalf("permissions = %+v", permissions)
 	}
+
+	posts, err := service.PermissionsByGroup(ctx, "POSTS")
+	if err != nil || len(posts) != 1 {
+		t.Fatalf("PermissionsByGroup(POSTS) = %+v, %v", posts, err)
+	}
 }
 
 func TestPackageCommandsAreRegistered(t *testing.T) {

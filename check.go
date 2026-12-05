@@ -8,7 +8,7 @@ type MiddlewareKind string
 const (
 	// MiddlewareRole requires any one of the listed roles.
 	MiddlewareRole MiddlewareKind = "role"
-	// MiddlewarePermission requires every listed permission.
+	// MiddlewarePermission requires any one of the listed permissions.
 	MiddlewarePermission MiddlewareKind = "permission"
 	// MiddlewareRoleOrPermission requires any one listed role or permission.
 	MiddlewareRoleOrPermission MiddlewareKind = "role_or_permission"
@@ -67,7 +67,15 @@ func flattenReferences(values []any) []any {
 			for _, item := range v {
 				out = append(out, item)
 			}
+		case []int32:
+			for _, item := range v {
+				out = append(out, item)
+			}
 		case []int64:
+			for _, item := range v {
+				out = append(out, item)
+			}
+		case []Identifier:
 			for _, item := range v {
 				out = append(out, item)
 			}

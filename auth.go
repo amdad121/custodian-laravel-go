@@ -52,14 +52,12 @@ func RoleAbility[U any](service *Service, id func(*U) int64, roles ...string) au
 			return auth.Deny("Unauthenticated.")
 		}
 
-		for _, role := range roles {
-			ok, err := service.HasRole(ctx, id(user), role)
-			if err != nil {
-				return err
-			}
-			if ok {
-				return auth.Allow(true)
-			}
+		ok, err := service.HasAnyRole(ctx, id(user), roles)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return auth.Allow(true)
 		}
 
 		return auth.Deny("User does not have role: " + strings.Join(roles, ", "))
@@ -67,22 +65,21 @@ func RoleAbility[U any](service *Service, id func(*U) int64, roles ...string) au
 }
 
 // PermissionAbility builds an ability that requires every given permission.
+// An empty list denies.
 func PermissionAbility[U any](service *Service, id func(*U) int64, permissions ...string) auth.Ability[U] {
 	return func(ctx context.Context, user *U) error {
 		if user == nil {
 			return auth.Deny("Unauthenticated.")
 		}
 
-		for _, permission := range permissions {
-			ok, err := service.HasPermission(ctx, id(user), permission)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return auth.Deny("User does not have permission: " + strings.Join(permissions, ", "))
-			}
+		ok, err := service.HasAllPermissions(ctx, id(user), permissions...)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return auth.Allow(true)
 		}
 
-		return auth.Allow(true)
+		return auth.Deny("User does not have permission: " + strings.Join(permissions, ", "))
 	}
 }

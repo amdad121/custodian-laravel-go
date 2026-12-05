@@ -3,12 +3,14 @@
 Roles and permissions for Laravel Go applications.
 
 - Subjects receive permissions **only through roles**.
-- Every mutation is strict: an unknown name is an error, never a silent no-op.
+- Every mutation is strict: an unknown name or ID is an error, never a silent
+  no-op.
 - `posts.*`, `posts*`, and `*` wildcards are supported.
 - Protected roles cannot be deleted.
 - Audit events are dispatched only after a mutation succeeds.
 - Middleware returns **401** for guests and **403** for authenticated users
-  without access. Permission middleware requires **all** listed permissions.
+  without access. All middleware accepts **any** of the listed values,
+  matching the PHP package.
 - Permission groups and `is_wildcard` are derived on save, while an explicit
   group is preserved.
 
@@ -123,9 +125,9 @@ service.AssignRole(ctx, 1, "admin")
 has, _ := service.HasPermission(ctx, 1, "posts.edit") // true
 ```
 
-`DBStore` uses `go.laravel.com/db` and the connection carried by the context, so
-it works inside requests, jobs, and tests. `MemoryStore` is available for unit
-tests.
+`DBStore` uses `go.laravel.com/db` and the connection or transaction carried
+by the context, so it works inside requests, jobs, and tests. `MemoryStore` is
+available for unit tests.
 
 ## Events
 
@@ -142,8 +144,10 @@ event system.
 - Middleware is attached per route through the exported constructors.
 - Audit events go to a `Dispatcher`; implement it to forward events elsewhere.
 - `custodian:create-role` accepts a numeric user ID.
+- Subject, role and permission IDs are `int64`. UUID or string user keys are
+  not supported; map them to integers.
 - `CUSTODIAN_SUBJECT_KEY` configures the `role_user` column.
-- `custodian:doctor` checks the configured tables.
+- `custodian:doctor` checks the configuration and all four tables.
 
 ## License
 

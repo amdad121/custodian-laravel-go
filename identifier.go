@@ -1,9 +1,14 @@
 package custodian
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 )
+
+// ErrUnsupportedIdentifier is returned (wrapped) by [Any] when a value cannot
+// be used as a role or permission reference.
+var ErrUnsupportedIdentifier = errors.New("custodian: unsupported identifier")
 
 // Identifier is a role or permission reference: either a primary key or a
 // unique name.
@@ -24,29 +29,38 @@ func Name(name string) Identifier { return Identifier{Name: name} }
 
 // Any normalizes an int, int64, string, *Role, or *Permission into an
 // Identifier. Numeric strings are kept as names; resolution tries the ID first
-// and then the name.
-func Any(value any) Identifier {
+// and then the name. Unsupported values and nil model pointers return an error
+// wrapping [ErrUnsupportedIdentifier].
+func Any(value any) (Identifier, error) {
 	switch v := value.(type) {
 	case Identifier:
-		return v
+		return v, nil
 	case int:
-		return ID(int64(v))
+		return ID(int64(v)), nil
 	case int32:
-		return ID(int64(v))
+		return ID(int64(v)), nil
 	case int64:
-		return ID(v)
+		return ID(v), nil
 	case string:
-		return Name(v)
+		return Name(v), nil
 	case *Role:
-		return ID(v.ID)
+		if v == nil {
+			return Identifier{}, fmt.Errorf("%w: nil *Role", ErrUnsupportedIdentifier)
+		}
+
+		return ID(v.ID), nil
 	case Role:
-		return ID(v.ID)
+		return ID(v.ID), nil
 	case *Permission:
-		return ID(v.ID)
+		if v == nil {
+			return Identifier{}, fmt.Errorf("%w: nil *Permission", ErrUnsupportedIdentifier)
+		}
+
+		return ID(v.ID), nil
 	case Permission:
-		return ID(v.ID)
+		return ID(v.ID), nil
 	default:
-		panic(fmt.Sprintf("custodian: unsupported identifier %T", value))
+		return Identifier{}, fmt.Errorf("%w: %T", ErrUnsupportedIdentifier, value)
 	}
 }
 

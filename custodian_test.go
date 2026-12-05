@@ -186,6 +186,94 @@ func TestUnknownRoleNamesReturnNotFound(t *testing.T) {
 	}
 }
 
+func TestUnknownExplicitIDsReturnNotFound(t *testing.T) {
+	ctx := context.Background()
+	service, _ := seeded(t)
+	if _, err := service.CreateRoleNamed(ctx, "fresh"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A multi-item call must resolve every ID before attaching anything.
+	if err := service.AssignRole(ctx, 1, "admin", int64(999)); !custodian.IsNotFound(err) {
+		t.Fatalf("role ID = %v", err)
+	}
+	if roles, _ := service.RoleNames(ctx, 1); len(roles) != 0 {
+		t.Fatalf("roles after a failed assign = %v", roles)
+	}
+
+	if err := service.GivePermissionTo(ctx, "fresh", "posts.edit", int64(999)); !custodian.IsNotFound(err) {
+		t.Fatalf("permission ID = %v", err)
+	}
+	if permissions, _ := service.RolePermissions(ctx, "fresh"); len(permissions) != 0 {
+		t.Fatalf("permissions after a failed grant = %v", permissions)
+	}
+
+	store := custodian.NewMemoryStore()
+	if _, err := store.AttachRole(ctx, 1, 999); !custodian.IsNotFound(err) {
+		t.Fatalf("store AttachRole = %v", err)
+	}
+}
+
+func TestUnsupportedIdentifierReturnsError(t *testing.T) {
+	ctx := context.Background()
+	service := custodian.NewService(custodian.NewMemoryStore())
+
+	if _, err := service.ResolveRole(ctx, 3.14); !errors.Is(err, custodian.ErrUnsupportedIdentifier) {
+		t.Fatalf("float identifier = %v", err)
+	}
+	if _, err := service.ResolveRole(ctx, (*custodian.Role)(nil)); !errors.Is(err, custodian.ErrUnsupportedIdentifier) {
+		t.Fatalf("nil role identifier = %v", err)
+	}
+	if _, err := custodian.Any(nil); !errors.Is(err, custodian.ErrUnsupportedIdentifier) {
+		t.Fatalf("Any(nil) = %v", err)
+	}
+}
+
+func TestPermissionBatchChecks(t *testing.T) {
+	ctx := context.Background()
+	service, _ := seeded(t)
+	if err := service.AssignRole(ctx, 1, "editor"); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		got  bool
+		want bool
+	}{
+		{"any-one", must(service.HasAnyPermission(ctx, 1, "posts.delete", "posts.edit")), true},
+		{"any-none", must(service.HasAnyPermission(ctx, 1, "posts.delete")), false},
+		{"all-one", must(service.HasAllPermissions(ctx, 1, "posts.edit")), true},
+		{"all-missing", must(service.HasAllPermissions(ctx, 1, "posts.edit", "posts.delete")), false},
+		{"any-empty", must(service.HasAnyPermission(ctx, 1)), false},
+		{"all-empty", must(service.HasAllPermissions(ctx, 1)), false},
+	}
+	for _, c := range cases {
+		if c.got != c.want {
+			t.Errorf("%s = %v, want %v", c.name, c.got, c.want)
+		}
+	}
+}
+
+func TestByGroupIsASCIICaseInsensitive(t *testing.T) {
+	ctx := context.Background()
+	service := custodian.NewService(custodian.NewMemoryStore())
+	mustPermission(t, service, "posts.edit")
+
+	posts, err := service.PermissionsByGroup(ctx, "POSTS")
+	if err != nil || len(posts) != 1 {
+		t.Fatalf("posts = %v, %v", posts, err)
+	}
+}
+
+func TestDuplicateErrorMentionsTheName(t *testing.T) {
+	err := error(&custodian.DuplicateError{Model: "role", Name: "admin"})
+	want := "A role named admin already exists"
+	if err.Error() != want {
+		t.Fatalf("got %q, want %q", err.Error(), want)
+	}
+}
+
 func TestNumericNamesResolveAfterTheIDLookup(t *testing.T) {
 	ctx := context.Background()
 	service := custodian.NewService(custodian.NewMemoryStore())
@@ -470,19 +558,22 @@ func TestMiddlewareStatuses(t *testing.T) {
 	}
 }
 
-func TestPermissionMiddlewareRequiresEveryPermission(t *testing.T) {
+func TestPermissionMiddlewareRequiresAnyPermission(t *testing.T) {
 	ctx := context.Background()
 	service, _ := seeded(t)
 	if err := service.AssignRole(ctx, 1, "editor"); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := service.Check(ctx, custodian.MiddlewarePermission, 1, []string{"posts.edit"}); err != nil {
-		t.Fatal(err)
+	// editor holds posts.edit only; one match is enough (PHP parity).
+	if err := service.Check(ctx, custodian.MiddlewarePermission, 1, []string{"posts.edit", "posts.delete"}); err != nil {
+		t.Fatalf("any one permission should pass: %v", err)
 	}
-	err := service.Check(ctx, custodian.MiddlewarePermission, 1, []string{"posts.edit", "posts.delete"})
-	if err == nil {
-		t.Fatal("expected a 403")
+
+	err := service.Check(ctx, custodian.MiddlewarePermission, 1, []string{"users.create"})
+	var httpError *custodian.HTTPError
+	if !errors.As(err, &httpError) || httpError.Status != 403 {
+		t.Fatalf("missing access = %v", err)
 	}
 }
 

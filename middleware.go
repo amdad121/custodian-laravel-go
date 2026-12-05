@@ -13,7 +13,8 @@ func RoleMiddleware(service *Service, roles ...string) web.Middleware {
 	return guard(service, MiddlewareRole, roles)
 }
 
-// PermissionMiddleware returns middleware requiring every given permission.
+// PermissionMiddleware returns middleware requiring any one of the given
+// permissions.
 func PermissionMiddleware(service *Service, permissions ...string) web.Middleware {
 	return guard(service, MiddlewarePermission, permissions)
 }
@@ -33,7 +34,7 @@ func guard(service *Service, kind MiddlewareKind, items []string) web.Middleware
 
 		id, err := strconv.ParseInt(subject, 10, 64)
 		if err != nil {
-			return web.Fail(forbidden("User does not have " + string(kind) + ": " + strings.Join(items, ", ")))
+			return web.Fail(forbidden(deniedMessage(kind, items)))
 		}
 
 		if err := service.Check(r, kind, id, items); err != nil {
@@ -42,6 +43,17 @@ func guard(service *Service, kind MiddlewareKind, items []string) web.Middleware
 
 		return next(r)
 	})
+}
+
+func deniedMessage(kind MiddlewareKind, items []string) string {
+	switch kind {
+	case MiddlewareRole:
+		return "User does not have role: " + strings.Join(items, ", ")
+	case MiddlewarePermission:
+		return "User does not have permission: " + strings.Join(items, ", ")
+	default:
+		return "User does not have role or permission: " + strings.Join(items, ", ")
+	}
 }
 
 // ParseParameters flattens comma- or pipe-separated middleware parameters.

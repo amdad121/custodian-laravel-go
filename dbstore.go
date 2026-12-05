@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"go.laravel.com/db"
+	"go.laravel.com/schema"
 )
 
 var roleColumns = []string{"id", "name", "label", "description", "is_protected"}
@@ -20,13 +21,21 @@ type DBStore struct {
 	config Config
 }
 
-// NewDBStore creates a store that uses the configured table names.
+// NewDBStore creates a store that uses the configured table names. The
+// package provider validates the names; code constructing a store directly
+// should call [Tables.Validate] first.
 func NewDBStore(config Config) *DBStore {
 	return &DBStore{config: config}
 }
 
 // Config returns the store configuration.
 func (s *DBStore) Config() Config { return s.config }
+
+// TableExists reports whether a table exists, using the connection carried by
+// ctx.
+func (s *DBStore) TableExists(ctx context.Context, table string) (bool, error) {
+	return schema.HasTable(ctx, table)
+}
 
 func (s *DBStore) roleQuery(context.Context) *db.Query {
 	return db.Table(s.config.Tables.Roles).Select(roleColumns...)
@@ -102,34 +111,45 @@ func (s *DBStore) Roles(ctx context.Context) ([]Role, error) {
 }
 
 func (s *DBStore) DeleteRole(ctx context.Context, id int64) (DeletedRole, error) {
-	role, err := s.FindRole(ctx, id)
+	var deleted DeletedRole
+
+	err := db.Transaction(ctx, func(ctx context.Context) error {
+		role, err := s.FindRole(ctx, id)
+		if err != nil {
+			return err
+		}
+		if role == nil {
+			return &NotFoundError{Model: "role", Identifier: formatID(id)}
+		}
+
+		permissionIDs, err := s.PermissionIDsOfRole(ctx, id)
+		if err != nil {
+			return err
+		}
+		subjectIDs, err := s.SubjectIDsWithRole(ctx, id)
+		if err != nil {
+			return err
+		}
+
+		if _, err := db.Table(s.config.Tables.RoleUser).WhereEq("role_id", id).Delete(ctx); err != nil {
+			return err
+		}
+		if _, err := db.Table(s.config.Tables.PermissionRole).WhereEq("role_id", id).Delete(ctx); err != nil {
+			return err
+		}
+		if _, err := db.Table(s.config.Tables.Roles).WhereEq("id", id).Delete(ctx); err != nil {
+			return err
+		}
+
+		deleted = DeletedRole{Role: *role, PermissionIDs: permissionIDs, SubjectIDs: subjectIDs}
+
+		return nil
+	})
 	if err != nil {
 		return DeletedRole{}, err
 	}
-	if role == nil {
-		return DeletedRole{}, &NotFoundError{Model: "role", Identifier: formatID(id)}
-	}
 
-	permissionIDs, err := s.PermissionIDsOfRole(ctx, id)
-	if err != nil {
-		return DeletedRole{}, err
-	}
-	subjectIDs, err := s.SubjectIDsWithRole(ctx, id)
-	if err != nil {
-		return DeletedRole{}, err
-	}
-
-	if _, err := db.Table(s.config.Tables.RoleUser).WhereEq("role_id", id).Delete(ctx); err != nil {
-		return DeletedRole{}, err
-	}
-	if _, err := db.Table(s.config.Tables.PermissionRole).WhereEq("role_id", id).Delete(ctx); err != nil {
-		return DeletedRole{}, err
-	}
-	if _, err := db.Table(s.config.Tables.Roles).WhereEq("id", id).Delete(ctx); err != nil {
-		return DeletedRole{}, err
-	}
-
-	return DeletedRole{Role: *role, PermissionIDs: permissionIDs, SubjectIDs: subjectIDs}, nil
+	return deleted, nil
 }
 
 func (s *DBStore) RolesByProtection(ctx context.Context, protected bool) ([]Role, error) {
@@ -234,27 +254,38 @@ func (s *DBStore) WildcardPermissions(ctx context.Context) ([]Permission, error)
 }
 
 func (s *DBStore) DeletePermission(ctx context.Context, id int64) (DeletedPermission, error) {
-	permission, err := s.FindPermission(ctx, id)
+	var deleted DeletedPermission
+
+	err := db.Transaction(ctx, func(ctx context.Context) error {
+		permission, err := s.FindPermission(ctx, id)
+		if err != nil {
+			return err
+		}
+		if permission == nil {
+			return &NotFoundError{Model: "permission", Identifier: formatID(id)}
+		}
+
+		roleIDs, err := s.RoleIDsOfPermission(ctx, id)
+		if err != nil {
+			return err
+		}
+
+		if _, err := db.Table(s.config.Tables.PermissionRole).WhereEq("permission_id", id).Delete(ctx); err != nil {
+			return err
+		}
+		if _, err := db.Table(s.config.Tables.Permissions).WhereEq("id", id).Delete(ctx); err != nil {
+			return err
+		}
+
+		deleted = DeletedPermission{Permission: *permission, RoleIDs: roleIDs}
+
+		return nil
+	})
 	if err != nil {
 		return DeletedPermission{}, err
 	}
-	if permission == nil {
-		return DeletedPermission{}, &NotFoundError{Model: "permission", Identifier: formatID(id)}
-	}
 
-	roleIDs, err := s.RoleIDsOfPermission(ctx, id)
-	if err != nil {
-		return DeletedPermission{}, err
-	}
-
-	if _, err := db.Table(s.config.Tables.PermissionRole).WhereEq("permission_id", id).Delete(ctx); err != nil {
-		return DeletedPermission{}, err
-	}
-	if _, err := db.Table(s.config.Tables.Permissions).WhereEq("id", id).Delete(ctx); err != nil {
-		return DeletedPermission{}, err
-	}
-
-	return DeletedPermission{Permission: *permission, RoleIDs: roleIDs}, nil
+	return deleted, nil
 }
 
 func (s *DBStore) AttachRole(ctx context.Context, subjectID, roleID int64) (bool, error) {
@@ -276,34 +307,53 @@ func (s *DBStore) DetachRole(ctx context.Context, subjectID, roleID int64) (bool
 }
 
 func (s *DBStore) SyncRoles(ctx context.Context, subjectID int64, roleIDs []int64) (SyncResult, error) {
-	current, err := s.RoleIDsOfSubject(ctx, subjectID)
+	var result SyncResult
+
+	err := db.Transaction(ctx, func(ctx context.Context) error {
+		current, err := s.RoleIDsOfSubject(ctx, subjectID)
+		if err != nil {
+			return err
+		}
+
+		result = syncIDs(current, unique(roleIDs))
+		for _, roleID := range result.Attached {
+			if _, err := s.AttachRole(ctx, subjectID, roleID); err != nil {
+				return err
+			}
+		}
+		for _, roleID := range result.Detached {
+			if _, err := s.DetachRole(ctx, subjectID, roleID); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	})
 	if err != nil {
 		return SyncResult{}, err
-	}
-
-	result := syncIDs(current, unique(roleIDs))
-	for _, roleID := range result.Attached {
-		if _, err := s.AttachRole(ctx, subjectID, roleID); err != nil {
-			return SyncResult{}, err
-		}
-	}
-	for _, roleID := range result.Detached {
-		if _, err := s.DetachRole(ctx, subjectID, roleID); err != nil {
-			return SyncResult{}, err
-		}
 	}
 
 	return result, nil
 }
 
 func (s *DBStore) DetachAllRoles(ctx context.Context, subjectID int64) ([]int64, error) {
-	ids, err := s.RoleIDsOfSubject(ctx, subjectID)
+	var ids []int64
+
+	err := db.Transaction(ctx, func(ctx context.Context) error {
+		var err error
+		ids, err = s.RoleIDsOfSubject(ctx, subjectID)
+		if err != nil {
+			return err
+		}
+		_, err = db.Table(s.config.Tables.RoleUser).WhereEq(s.config.Tables.SubjectKey, subjectID).Delete(ctx)
+
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	_, err = db.Table(s.config.Tables.RoleUser).WhereEq(s.config.Tables.SubjectKey, subjectID).Delete(ctx)
 
-	return ids, err
+	return ids, nil
 }
 
 func (s *DBStore) RoleIDsOfSubject(ctx context.Context, subjectID int64) ([]int64, error) {
@@ -356,34 +406,53 @@ func (s *DBStore) DetachPermission(ctx context.Context, roleID, permissionID int
 }
 
 func (s *DBStore) SyncPermissions(ctx context.Context, roleID int64, permissionIDs []int64) (SyncResult, error) {
-	current, err := s.PermissionIDsOfRole(ctx, roleID)
+	var result SyncResult
+
+	err := db.Transaction(ctx, func(ctx context.Context) error {
+		current, err := s.PermissionIDsOfRole(ctx, roleID)
+		if err != nil {
+			return err
+		}
+
+		result = syncIDs(current, unique(permissionIDs))
+		for _, permissionID := range result.Attached {
+			if _, err := s.AttachPermission(ctx, roleID, permissionID); err != nil {
+				return err
+			}
+		}
+		for _, permissionID := range result.Detached {
+			if _, err := s.DetachPermission(ctx, roleID, permissionID); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	})
 	if err != nil {
 		return SyncResult{}, err
-	}
-
-	result := syncIDs(current, unique(permissionIDs))
-	for _, permissionID := range result.Attached {
-		if _, err := s.AttachPermission(ctx, roleID, permissionID); err != nil {
-			return SyncResult{}, err
-		}
-	}
-	for _, permissionID := range result.Detached {
-		if _, err := s.DetachPermission(ctx, roleID, permissionID); err != nil {
-			return SyncResult{}, err
-		}
 	}
 
 	return result, nil
 }
 
 func (s *DBStore) DetachAllPermissions(ctx context.Context, roleID int64) ([]int64, error) {
-	ids, err := s.PermissionIDsOfRole(ctx, roleID)
+	var ids []int64
+
+	err := db.Transaction(ctx, func(ctx context.Context) error {
+		var err error
+		ids, err = s.PermissionIDsOfRole(ctx, roleID)
+		if err != nil {
+			return err
+		}
+		_, err = db.Table(s.config.Tables.PermissionRole).WhereEq("role_id", roleID).Delete(ctx)
+
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	_, err = db.Table(s.config.Tables.PermissionRole).WhereEq("role_id", roleID).Delete(ctx)
 
-	return ids, err
+	return ids, nil
 }
 
 func (s *DBStore) PermissionIDsOfRole(ctx context.Context, roleID int64) ([]int64, error) {

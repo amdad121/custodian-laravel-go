@@ -259,7 +259,7 @@ func (s *MemoryStore) PermissionsByGroup(_ context.Context, group string) ([]Per
 	prefix := group + "."
 	var permissions []Permission
 	for _, permission := range s.permissions {
-		if strings.HasPrefix(permission.Name, prefix) {
+		if hasPrefixASCIIFold(permission.Name, prefix) {
 			permissions = append(permissions, permission)
 		}
 	}
@@ -314,6 +314,10 @@ func (s *MemoryStore) AttachRole(_ context.Context, subjectID, roleID int64) (bo
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if !s.roleExists(roleID) {
+		return false, &NotFoundError{Model: "role", Identifier: formatID(roleID)}
+	}
+
 	return addToSet(s.roleUser, subjectID, roleID), nil
 }
 
@@ -328,8 +332,14 @@ func (s *MemoryStore) SyncRoles(_ context.Context, subjectID int64, roleIDs []in
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	current := sortedKeys(s.roleUser[subjectID])
 	wanted := unique(roleIDs)
+	for _, id := range wanted {
+		if !s.roleExists(id) {
+			return SyncResult{}, &NotFoundError{Model: "role", Identifier: formatID(id)}
+		}
+	}
+
+	current := sortedKeys(s.roleUser[subjectID])
 	result := syncIDs(current, wanted)
 
 	for _, id := range result.Attached {
@@ -395,6 +405,13 @@ func (s *MemoryStore) AttachPermission(_ context.Context, roleID, permissionID i
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if !s.roleExists(roleID) {
+		return false, &NotFoundError{Model: "role", Identifier: formatID(roleID)}
+	}
+	if !s.permissionExists(permissionID) {
+		return false, &NotFoundError{Model: "permission", Identifier: formatID(permissionID)}
+	}
+
 	return addToSet(s.permissionRole, roleID, permissionID), nil
 }
 
@@ -409,8 +426,17 @@ func (s *MemoryStore) SyncPermissions(_ context.Context, roleID int64, permissio
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	current := sortedKeys(s.permissionRole[roleID])
+	if !s.roleExists(roleID) {
+		return SyncResult{}, &NotFoundError{Model: "role", Identifier: formatID(roleID)}
+	}
 	wanted := unique(permissionIDs)
+	for _, id := range wanted {
+		if !s.permissionExists(id) {
+			return SyncResult{}, &NotFoundError{Model: "permission", Identifier: formatID(id)}
+		}
+	}
+
+	current := sortedKeys(s.permissionRole[roleID])
 	result := syncIDs(current, wanted)
 
 	for _, id := range result.Attached {
@@ -479,6 +505,49 @@ func (s *MemoryStore) RoleHasPermission(_ context.Context, roleID, permissionID 
 	_, ok := s.permissionRole[roleID][permissionID]
 
 	return ok, nil
+}
+
+func (s *MemoryStore) roleExists(id int64) bool {
+	for _, role := range s.roles {
+		if role.ID == id {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (s *MemoryStore) permissionExists(id int64) bool {
+	for _, permission := range s.permissions {
+		if permission.ID == id {
+			return true
+		}
+	}
+
+	return false
+}
+
+// hasPrefixASCIIFold matches SQLite's LIKE semantics for a group prefix:
+// ASCII letters compare case-insensitively.
+func hasPrefixASCIIFold(value, prefix string) bool {
+	if len(value) < len(prefix) {
+		return false
+	}
+
+	for i := 0; i < len(prefix); i++ {
+		a, b := value[i], prefix[i]
+		if 'A' <= a && a <= 'Z' {
+			a += 'a' - 'A'
+		}
+		if 'A' <= b && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		if a != b {
+			return false
+		}
+	}
+
+	return true
 }
 
 func addToSet(sets map[int64]map[int64]struct{}, owner, value int64) bool {

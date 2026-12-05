@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/console"
@@ -43,13 +44,16 @@ func (c *CreateRoleCommand) Run(ctx context.Context, out *console.Console) error
 	created, err := c.Service.CreateRole(ctx, role)
 	if err != nil {
 		if IsDuplicate(err) {
-			existing, findErr := c.Service.ResolveRole(ctx, args[0])
+			existing, findErr := c.Service.FindRoleByName(ctx, args[0])
 			if findErr != nil {
 				return findErr
 			}
+			if existing == nil {
+				return &NotFoundError{Model: "role", Identifier: args[0]}
+			}
 			out.Info(fmt.Sprintf("Role already exists. ID of the role is #%d.", existing.ID))
 
-			return c.assign(ctx, out, existing, args)
+			return c.assign(ctx, out, *existing, args)
 		}
 
 		return err
@@ -112,13 +116,16 @@ func (c *CreatePermissionCommand) Run(ctx context.Context, out *console.Console)
 	created, err := c.Service.CreatePermission(ctx, permission)
 	if err != nil {
 		if IsDuplicate(err) {
-			existing, findErr := c.Service.ResolvePermission(ctx, args[0])
+			existing, findErr := c.Service.FindPermissionByName(ctx, args[0])
 			if findErr != nil {
 				return findErr
 			}
+			if existing == nil {
+				return &NotFoundError{Model: "permission", Identifier: args[0]}
+			}
 			out.Info(fmt.Sprintf("Permission already exists. ID of the permission is #%d.", existing.ID))
 
-			return c.grant(ctx, out, existing, args)
+			return c.grant(ctx, out, *existing, args)
 		}
 
 		return err
@@ -151,6 +158,11 @@ type DoctorCommand struct {
 	Service *Service
 }
 
+// tableChecker is implemented by stores that can report schema state.
+type tableChecker interface {
+	TableExists(ctx context.Context, table string) (bool, error)
+}
+
 // Name implements laravel.Command.
 func (*DoctorCommand) Name() string { return "custodian:doctor" }
 
@@ -166,6 +178,42 @@ func (c *DoctorCommand) Run(ctx context.Context, out *console.Console) error {
 	out.Line(fmt.Sprintf("  tables.permissions: %s", config.Tables.Permissions))
 	out.Line(fmt.Sprintf("  tables.permission_role: %s", config.Tables.PermissionRole))
 	out.Line(fmt.Sprintf("  tables.role_user: %s", config.Tables.RoleUser))
+	out.Line(fmt.Sprintf("  role_user.subject: %s", config.Tables.SubjectKey))
+
+	if err := config.Tables.Validate(); err != nil {
+		out.Error("Configuration: " + err.Error())
+		return err
+	}
+
+	if checker, ok := c.Service.Store().(tableChecker); ok {
+		var missing []string
+		for _, table := range []struct {
+			label string
+			name  string
+		}{
+			{"roles", config.Tables.Roles},
+			{"permissions", config.Tables.Permissions},
+			{"permission_role", config.Tables.PermissionRole},
+			{"role_user", config.Tables.RoleUser},
+		} {
+			exists, err := checker.TableExists(ctx, table.name)
+			if err != nil {
+				out.Error(fmt.Sprintf("%s table [%s]: %v", table.label, table.name, err))
+				return err
+			}
+			if exists {
+				out.Success(fmt.Sprintf("%s table [%s]: ok", table.label, table.name))
+				continue
+			}
+			out.Error(fmt.Sprintf("%s table [%s]: missing", table.label, table.name))
+			missing = append(missing, table.name)
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("custodian: missing table(s): %s", strings.Join(missing, ", "))
+		}
+	} else {
+		out.Info("Store is not database-backed; skipping table checks.")
+	}
 
 	roles, err := c.Service.Roles(ctx)
 	if err != nil {

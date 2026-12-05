@@ -18,6 +18,10 @@ func MigrationsFor(tables Tables) []db.Migration {
 		{
 			Name: "2026_01_01_000001_create_custodian_roles_table",
 			Run: func(ctx context.Context) error {
+				if err := tables.Validate(); err != nil {
+					return err
+				}
+
 				if err := schema.Create(ctx, tables.Roles, func(table *schema.Blueprint) {
 					table.ID()
 					table.String("name").Unique()
@@ -33,12 +37,17 @@ func MigrationsFor(tables Tables) []db.Migration {
 					table.ForeignID("role_id").References(tables.Roles).CascadeOnDelete()
 					table.BigInteger(tables.SubjectKey).Unsigned()
 					table.Primary("role_id", tables.SubjectKey)
+					table.Index(tables.SubjectKey)
 				})
 			},
 		},
 		{
 			Name: "2026_01_01_000002_create_custodian_permissions_table",
 			Run: func(ctx context.Context) error {
+				if err := tables.Validate(); err != nil {
+					return err
+				}
+
 				if err := schema.Create(ctx, tables.Permissions, func(table *schema.Blueprint) {
 					table.ID()
 					table.String("name").Unique()
